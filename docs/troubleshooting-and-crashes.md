@@ -119,7 +119,7 @@ Match the **`+0x...`** offset after `dll` to the table below:
 
 ### `+0x1ce6e13` or `+0x29defb1` — Crashes During Boot or 1–4 Minutes Into Loading Screen
 - **Exact Cause:** Truncated or zero-filled `.rpf` files (often `pack\story000_restofworld\story000_restofworld.rpf` or `levels.rpf` from an interrupted copy/extraction that still shows the expected file size).
-- **Fix:** Re-verify file integrity and re-copy any corrupted `.rpf` files from your original backup.
+- **Fix:** Compare the extracted files with your original backup, including `packs.rpf` ([report #5440](https://github.com/larpcity/larp/issues/5440)). Start with file sizes. If sizes match, compare SHA-256 hashes of the extracted file and a known-good copy to catch corruption that leaves the size unchanged. An archive integrity test checks the archive itself. Re-copy or re-extract any mismatched files from your original backup.
 
 ### `+0x4dcbc9d` — Crashes About 15 Seconds After Launch (`Frame: 82`)
 - **Registers:** `rax = 0x17fb0`, `rbx = 0x50`, `rsi = r8 = 0x6c0`
