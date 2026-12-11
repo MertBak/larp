@@ -79,8 +79,36 @@ fn deliberate_motion(dx: i32, dy: i32) -> bool {
     dx.saturating_abs().saturating_add(dy.saturating_abs()) >= DELIBERATE_MOTION_COUNTS
 }
 
-static RAW_DX: AtomicI32 = AtomicI32::new(0);
-static RAW_DY: AtomicI32 = AtomicI32::new(0);
+/// Both axes of a raw packet are published and drained in a single atomic word.
+struct RawMotion(AtomicU64);
+
+impl RawMotion {
+    fn pack(dx: i32, dy: i32) -> u64 {
+        u64::from(dx as u32) | (u64::from(dy as u32) << 32)
+    }
+
+    fn unpack(bits: u64) -> (i32, i32) {
+        (bits as i32, (bits >> 32) as i32)
+    }
+
+    #[cfg(any(windows, test))]
+    fn add(&self, dx: i32, dy: i32) {
+        let _ = self.0.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |bits| {
+            let (x, y) = Self::unpack(bits);
+            Some(Self::pack(x.wrapping_add(dx), y.wrapping_add(dy)))
+        });
+    }
+
+    fn take(&self) -> (i32, i32) {
+        Self::unpack(self.0.swap(0, Ordering::Relaxed))
+    }
+
+    fn clear(&self) {
+        self.0.store(0, Ordering::Relaxed);
+    }
+}
+
+static RAW_MOTION: RawMotion = RawMotion(AtomicU64::new(0));
 static WHEEL_ACCUM: AtomicI32 = AtomicI32::new(0);
 /// The poll after a wheel notch's press shows none ([`wheel_press`]).
 static WHEEL_GAP: AtomicBool = AtomicBool::new(false);
@@ -2191,8 +2219,7 @@ fn reset_look_filter() {
 }
 
 pub(super) fn discard_motion() {
-    RAW_DX.store(0, Ordering::Relaxed);
-    RAW_DY.store(0, Ordering::Relaxed);
+    RAW_MOTION.clear();
     WHEEL_ACCUM.store(0, Ordering::Relaxed);
     WHEEL_GAP.store(false, Ordering::Relaxed);
     MOUSE_BUTTONS.fetch_and(HELD, Ordering::Relaxed);
@@ -3163,8 +3190,7 @@ pub fn handle_window_message(
             keep_clipped(hwnd, false);
             if let Some((dx, dy)) = os_raw_mouse_delta(lparam) {
                 // Relative motion
-                RAW_DX.fetch_add(dx, Ordering::Relaxed);
-                RAW_DY.fetch_add(dy, Ordering::Relaxed);
+                RAW_MOTION.add(dx, dy);
                 if dx != 0 || dy != 0 {
                     crate::vehicle::note_mouse_motion();
                 }
@@ -3819,8 +3845,8 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
         Ordering::Relaxed,
     );
 
-    let dx = RAW_DX.swap(0, Ordering::Relaxed) as f32;
-    let dy = RAW_DY.swap(0, Ordering::Relaxed) as f32;
+    let (dx, dy) = RAW_MOTION.take();
+    let (dx, dy) = (dx as f32, dy as f32);
     let sens = camera_look_sensitivity();
     let invert_y = INVERT_Y.load(Ordering::Relaxed);
     let (left_drag, right_drag) = {
@@ -4748,6 +4774,42 @@ mod tests {
         assert_eq!(parse_vk("0x45"), Some(0x45));
     }
 
+#[test]
+    fn raw_motion_drains_whole_diagonal_packets() {
+        let motion = RawMotion(AtomicU64::new(0));
+        const PACKETS: i32 = 1024;
+        let mut total = (0, 0);
+        std::thread::scope(|scope| {
+            let producer = scope.spawn(|| {
+                for _ in 0..PACKETS {
+                    motion.add(18, -11);
+                }
+            });
+            for _ in 0..PACKETS {
+                let (dx, dy) = motion.take();
+                assert_eq!(dx % 18, 0);
+                assert_eq!(dy, -(dx / 18) * 11);
+                total.0 += dx;
+                total.1 += dy;
+            }
+            producer.join().unwrap();
+        });
+        let (dx, dy) = motion.take();
+        assert_eq!((total.0 + dx, total.1 + dy), (18 * PACKETS, -11 * PACKETS));
+        assert_eq!(motion.take(), (0, 0));
+    }
+
+    #[test]
+    fn raw_motion_wraps_each_axis_independently() {
+        let motion = RawMotion(AtomicU64::new(0));
+        motion.add(-1, i32::MIN);
+        motion.add(1, -1);
+        assert_eq!(motion.take(), (0, i32::MAX));
+        motion.add(18, -11);
+        motion.clear();
+        assert_eq!(motion.take(), (0, 0));
+    }
+
     #[test]
     fn vk_name_round_trips_with_parse_vk() {
         for vk in [
@@ -5456,8 +5518,7 @@ mod tests {
         menu_capture: u8,
         mouse_buttons: u32,
         right_stick_mouse_active: bool,
-        raw_dx: i32,
-        raw_dy: i32,
+        raw_motion_bits: u64,
         wheel_accum: i32,
     }
 
@@ -5484,8 +5545,7 @@ mod tests {
                 menu_capture: MENU_CAPTURE.load(Ordering::Relaxed),
                 mouse_buttons: MOUSE_BUTTONS.load(Ordering::Relaxed),
                 right_stick_mouse_active: RIGHT_STICK_MOUSE_ACTIVE.load(Ordering::Relaxed),
-                raw_dx: RAW_DX.load(Ordering::Relaxed),
-                raw_dy: RAW_DY.load(Ordering::Relaxed),
+                raw_motion_bits: RAW_MOTION.0.load(Ordering::Relaxed),
                 wheel_accum: WHEEL_ACCUM.load(Ordering::Relaxed),
             };
             MNK_LIVE_ENABLED.store(true, Ordering::Relaxed);
@@ -5499,8 +5559,7 @@ mod tests {
             set_thread_hidden_by_hwnd_for_test(0);
             MOUSE_BUTTONS.store(0, Ordering::Relaxed);
             RIGHT_STICK_MOUSE_ACTIVE.store(false, Ordering::Relaxed);
-            RAW_DX.store(0, Ordering::Relaxed);
-            RAW_DY.store(0, Ordering::Relaxed);
+            RAW_MOTION.clear();
             WHEEL_ACCUM.store(0, Ordering::Relaxed);
             WHEEL_GAP.store(false, Ordering::Relaxed);
             saved
@@ -5524,8 +5583,7 @@ mod tests {
             MENU_CAPTURE.store(self.menu_capture, Ordering::Relaxed);
             MOUSE_BUTTONS.store(self.mouse_buttons, Ordering::Relaxed);
             RIGHT_STICK_MOUSE_ACTIVE.store(self.right_stick_mouse_active, Ordering::Relaxed);
-            RAW_DX.store(self.raw_dx, Ordering::Relaxed);
-            RAW_DY.store(self.raw_dy, Ordering::Relaxed);
+            RAW_MOTION.0.store(self.raw_motion_bits, Ordering::Relaxed);
             WHEEL_ACCUM.store(self.wheel_accum, Ordering::Relaxed);
         }
     }
@@ -6283,8 +6341,7 @@ mod tests {
 
         // WM_INPUT arriving on non-owner hwnd_b (or null HWND) is ignored while hwnd_a owns capture.
         MockOsGuard::set_raw_mouse_delta(Some((18, -11)));
-        RAW_DX.store(0, Ordering::Relaxed);
-        RAW_DY.store(0, Ordering::Relaxed);
+        RAW_MOTION.clear();
 
         assert!(!handle_window_message(hwnd_b, wm::WM_INPUT, 0, 0xCAFE));
         assert!(!handle_window_message(
@@ -6293,13 +6350,11 @@ mod tests {
             0,
             0xCAFE,
         ));
-        assert_eq!(RAW_DX.load(Ordering::Relaxed), 0);
-        assert_eq!(RAW_DY.load(Ordering::Relaxed), 0);
+        assert_eq!(RAW_MOTION.take(), (0, 0));
 
         // WM_INPUT arriving on owning hwnd_a accumulates relative motion normally.
         assert!(!handle_window_message(hwnd_a, wm::WM_INPUT, 0, 0xCAFE));
-        assert_eq!(RAW_DX.load(Ordering::Relaxed), 18);
-        assert_eq!(RAW_DY.load(Ordering::Relaxed), -11);
+        assert_eq!(RAW_MOTION.take(), (18, -11));
 
         // Also verify uncaptured click when RegisterRawInputDevices fails falls through unhandled.
         assert!(!set_capture(hwnd_a, false));
