@@ -90,7 +90,7 @@ const KNOWN_ENDS: &[KnownEnd] = &[
     KnownEnd {
         rvas: &[0x1ce6e13, 0x29defb1],
         cause: "an extracted .rpf file may be smaller than expected or contain zeros at its expected size after an interrupted copy or extraction",
-        what_helps: "compare extracted .rpf files (including packs.rpf) with a known-good backup by size, then by SHA-256 when sizes match; restore any mismatched files",
+        what_helps: "compare extracted .rpf files with a known-good backup by size, then by SHA-256 when sizes match; restore any mismatched files",
     },
     KnownEnd {
         rvas: &[0x4dcbc9d],
