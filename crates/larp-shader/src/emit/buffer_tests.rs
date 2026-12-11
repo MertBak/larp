@@ -2475,7 +2475,13 @@ mod gpu {
             .unwrap_or_else(|e| e.into_inner());
         if let Ok(host) = device(false) {
             let lo_body = [0xD765_0000u32, 193 | ((128 + 5) << 9)];
-            let lo_shader = build_cs_with(&lo_body, false, [1, 1, 1], false, false);
+            // Keep exercising the lane path: with a one-thread dispatch the
+            // shader must still take its lane from waveGetLaneIndex, not a
+            // folded constant (assertion carried over from @Triv89's branch).
+            let (lo_shader, ops) = super::super::shader::recording(|| {
+                build_cs_with(&lo_body, false, [1, 1, 1], false, false)
+            });
+            assert!(ops.iter().any(|o| o == "waveGetLaneIndex"), "{ops:?}");
             let got = run(&host, &lo_shader, &[[0, 0, 0, 0]], None).expect("hardware mbcnt_lo");
             assert_eq!(got[0], 5, "hardware v_mbcnt_lo(-1, 5) on lane 0 must be 5");
 
