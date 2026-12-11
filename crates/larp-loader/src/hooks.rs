@@ -90,7 +90,7 @@ const KNOWN_ENDS: &[KnownEnd] = &[
     KnownEnd {
         rvas: &[0x1ce6e13, 0x29defb1],
         cause: "an extracted .rpf file may be smaller than expected or contain zeros at its expected size after an interrupted copy or extraction",
-        what_helps: "compare extracted .rpf files with a known-good backup by size, then by SHA-256 when sizes match; restore any mismatched files",
+        what_helps: "compare the .rpf files with a fresh extraction from your verified original archive for the same build; compare size first, then SHA-256 if sizes match",
     },
     KnownEnd {
         rvas: &[0x4dcbc9d],
@@ -141,7 +141,8 @@ mod tests {
         assert!(std::ptr::eq(boot, known_end(IMAGE, 0x29defb1).unwrap()));
         assert!(boot.cause.contains("smaller than expected"));
         assert!(boot.cause.contains("zeros at its expected size"));
-        assert!(boot.what_helps.contains("by size, then by SHA-256"));
+        assert!(boot.what_helps.contains("verified original archive for the same build"));
+        assert!(boot.what_helps.contains("compare size first, then SHA-256"));
         // Windows hands the file name back as the disk has it.
         assert!(known_end("LARP-IMAGE-B99F876B74D4A77F.DLL", WATCHDOG_TRAP).is_some());
     }
